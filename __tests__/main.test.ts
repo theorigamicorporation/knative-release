@@ -164,7 +164,7 @@ describe('main.ts', () => {
       return (call?.[0] as { variables: Record<string, unknown> }).variables
     }
 
-    it('Sends no cluster ID: the API picks the region cluster', async () => {
+    it('Sends no cluster ID: the API picks it from the service account', async () => {
       await run()
 
       expect(core.setFailed).not.toHaveBeenCalled()

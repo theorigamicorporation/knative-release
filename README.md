@@ -68,9 +68,10 @@ dealing with Kubernetes complexity.
 | `RSO_CLOUD_TENANT`     | Cloud tenant (sent as `x-tenant` header, used as the namespace) | Yes      |
 | `RSO_API_URL`          | API URL (defaults to `https://gateway.cloud.rso.dev/graphql`)   | No       |
 
-The app is deployed to the cluster of the tenant's region, which the API takes
-from the token. The workflow names no cluster. `RSO_CLUSTER_ID` is no longer
-read: if a workflow still sets it, the action logs a warning and ignores it.
+The API picks the cluster from the service account behind
+`RSO_DEV_ACCESS_TOKEN`. The workflow names no cluster. `RSO_CLUSTER_ID` is no
+longer read: if a workflow still sets it, the action logs a warning and ignores
+it.
 
 ## Outputs
 

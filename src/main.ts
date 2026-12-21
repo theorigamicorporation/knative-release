@@ -236,12 +236,12 @@ export async function run(): Promise<void> {
     const cloudTenant = process.env.RSO_CLOUD_TENANT
     core.info(`Using API URL: ${apiUrl}`)
     core.info(`Cloud tenant: ${cloudTenant}`)
-    // The API deploys to the cluster of the tenant's region, taken from the
-    // token. A cluster name in the workflow broke every deploy when the
-    // clusters were renamed, so it is no longer sent.
+    // The API picks the cluster from the service account behind the token.
+    // A cluster name in the workflow broke every deploy when the clusters
+    // were renamed, so it is no longer sent.
     if (process.env.RSO_CLUSTER_ID) {
       core.warning(
-        "RSO_CLUSTER_ID is ignored: the app is deployed to the cluster of the tenant's region. Remove it from the workflow."
+        'RSO_CLUSTER_ID is ignored: the API picks the cluster from the service account. Remove it from the workflow.'
       )
     }
 
