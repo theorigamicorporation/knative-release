@@ -46249,19 +46249,19 @@ function extractKeyPath(object, path, extract) {
     // (and not, say, a specific tuple of statically known strings), any (or
     // possibly unknown) is the honest answer.
     extract = extract || extractKey;
-    return normalize$1(path.reduce(function reducer(obj, key) {
+    return normalize$2(path.reduce(function reducer(obj, key) {
         return isArray(obj) ?
             obj.map((child) => reducer(child, key))
             : obj && extract(obj, key);
     }, object));
 }
-function normalize$1(value) {
+function normalize$2(value) {
     // Usually the extracted value will be a scalar value, since most primary
     // key fields are scalar, but just in case we get an object or an array, we
     // need to do some normalization of the order of (nested) keys.
     if (isNonNullObject(value)) {
         if (isArray(value)) {
-            return value.map(normalize$1);
+            return value.map(normalize$2);
         }
         return collectSpecifierPaths(Object.keys(value).sort(), (path) => extractKeyPath(value, path));
     }
@@ -53353,11 +53353,11 @@ var docCache = new Map();
 var fragmentSourceMap = new Map();
 var printFragmentWarnings = true;
 var experimentalFragmentVariables = false;
-function normalize(string) {
+function normalize$1(string) {
     return string.replace(/[\s,]+/g, ' ').trim();
 }
 function cacheKeyFromLoc(loc) {
-    return normalize(loc.source.body.substring(loc.start, loc.end));
+    return normalize$1(loc.source.body.substring(loc.start, loc.end));
 }
 function processFragments(ast) {
     var seenKeys = new Set();
@@ -53409,7 +53409,7 @@ function stripLoc(doc) {
     return doc;
 }
 function parseDocument(source) {
-    var cacheKey = normalize(source);
+    var cacheKey = normalize$1(source);
     if (!docCache.has(cacheKey)) {
         var parsed = parse(source, {
             experimentalFragmentVariables: experimentalFragmentVariables,
@@ -135477,6 +135477,100 @@ const GET_APP = gql `
   }
 `;
 
+const POLL_INTERVAL_MS = 5000;
+class AppGoneError extends Error {
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const describe = (status) => status
+    ? `latest ready revision ${status.latestReadyRevisionName ? `'${status.latestReadyRevisionName}'` : '(none)'}, ` +
+        `Ready condition last changed ${status.lastUpdatedTimestamp || '(never)'}`
+    : 'no status read yet';
+/**
+ * Wait until Knative reports a new ready revision for the app.
+ *
+ * The API's `AppStatus` exposes only `latestReadyRevisionName`, `url` and the
+ * time the service's Ready condition last changed. It does not expose
+ * `latestCreatedRevisionName`, the Ready condition's status/reason/message or
+ * the revisions themselves. So the only signal of success is that
+ * `latestReadyRevisionName` moves off the revision that was ready before the
+ * write; a revision that fails (ContainerMissing, RevisionFailed, ...) never
+ * becomes ready, and shows up here only as the timeout.
+ *
+ * @returns the new ready revision's name
+ */
+async function waitForReadyRevision(client, opts) {
+    const { serviceName, namespace, previousReadyRevision, timeoutSeconds } = opts;
+    const deadline = Date.now() + timeoutSeconds * 1000;
+    info(`Waiting up to ${timeoutSeconds}s for a new revision of ${serviceName} to become ready ` +
+        `(previously ready: ${previousReadyRevision ? `'${previousReadyRevision}'` : '(none)'})`);
+    let lastSeen;
+    let lastState = '';
+    let lastError = '';
+    for (;;) {
+        try {
+            const { data } = await client.query({
+                query: GET_APP,
+                variables: { name: serviceName, namespace },
+                // Every poll has to reach the API, not Apollo's cache.
+                fetchPolicy: 'no-cache'
+            });
+            const app = data?.app;
+            if (!app) {
+                throw new AppGoneError(`App ${serviceName} disappeared while waiting for it to become ready`);
+            }
+            lastError = '';
+            lastSeen = app.status;
+            const state = `${app.status.latestReadyRevisionName ?? ''}|${app.status.lastUpdatedTimestamp ?? ''}`;
+            if (state !== lastState) {
+                info(`${serviceName}: ${describe(app.status)}`);
+                lastState = state;
+            }
+            const ready = app.status.latestReadyRevisionName ?? '';
+            if (ready && ready !== previousReadyRevision) {
+                info(`Revision ${ready} is ready`);
+                return { revisionName: ready, url: app.status.url ?? '' };
+            }
+        }
+        catch (error) {
+            if (error instanceof AppGoneError)
+                throw error;
+            const message = error instanceof Error ? error.message : String(error);
+            // A failed poll is not a failed deploy: keep polling until the deadline.
+            if (message !== lastError) {
+                warning(`Polling ${serviceName} failed: ${message}`);
+                lastError = message;
+            }
+        }
+        if (Date.now() + POLL_INTERVAL_MS > deadline)
+            break;
+        await sleep(POLL_INTERVAL_MS);
+    }
+    throw new Error(`No new revision of ${serviceName} became ready within ${timeoutSeconds}s. ` +
+        `Last seen: ${describe(lastSeen)}${lastError ? ` (last poll error: ${lastError})` : ''}. ` +
+        'Knative keeps serving the previously ready revision. The new revision most likely failed ' +
+        '(e.g. ContainerMissing when the image cannot be pulled, or a container that does not start); ' +
+        'the RSO API does not expose the revision status, so check the app in the console ' +
+        '(or `kubectl get revisions`) for the reason.');
+}
+
+/**
+ * Drop __typename, null and undefined fields so that two templates read from
+ * the API compare equal when they describe the same revision.
+ */
+function normalize(value) {
+    if (Array.isArray(value))
+        return value.map(normalize);
+    if (isObject(value)) {
+        return Object.fromEntries(Object.keys(value)
+            .filter((k) => k !== '__typename' && value[k] !== null && value[k] !== undefined)
+            .sort()
+            .map((k) => [k, normalize(value[k])]));
+    }
+    return value;
+}
+function sameTemplate(a, b) {
+    return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b));
+}
 /**
  * Return the data of a GraphQL result or fail when the server sent none
  */
@@ -135602,6 +135696,20 @@ async function run() {
         const volumeMountsJson = getInput('volume_mounts');
         const annotationsJson = getInput('annotations');
         const labelsJson = getInput('labels');
+        const waitForReadyInput = getInput('wait_for_ready')
+            .trim()
+            .toLowerCase();
+        if (!['', 'true', 'false'].includes(waitForReadyInput)) {
+            throw new Error('wait_for_ready must be "true" or "false"');
+        }
+        const waitForReady = waitForReadyInput !== 'false';
+        const readyTimeoutInput = getInput('ready_timeout_seconds').trim();
+        const readyTimeoutSeconds = readyTimeoutInput
+            ? Number(readyTimeoutInput)
+            : 300;
+        if (!Number.isInteger(readyTimeoutSeconds) || readyTimeoutSeconds <= 0) {
+            throw new Error('ready_timeout_seconds must be a positive whole number');
+        }
         // Validate and clean image name
         const cleanImage = image.trim();
         if (!cleanImage) {
@@ -135778,6 +135886,7 @@ async function run() {
                 }
             }
         };
+        let deployed;
         // First try to get the existing service
         try {
             info(`Fetching existing app: ${serviceName}`);
@@ -135811,10 +135920,11 @@ async function run() {
                     }
                 });
                 const result = requireData(updateResult.data).updateApp;
-                setOutput('service_url', result.status.url);
-                setOutput('revision_name', result.status.latestReadyRevisionName);
-                info(`Successfully updated app: ${serviceName}`);
-                info(`Service URL: ${result.status.url}`);
+                deployed = {
+                    action: 'updated',
+                    result,
+                    newRevisionExpected: !sameTemplate(existingService.template, result.template)
+                };
             }
             else {
                 throw new Error('Service not found');
@@ -135837,11 +135947,11 @@ async function run() {
                             input: newInput
                         }
                     });
-                    const result = requireData(data).createApp;
-                    setOutput('service_url', result.status.url);
-                    setOutput('revision_name', result.status.latestReadyRevisionName);
-                    info(`Successfully created app: ${serviceName}`);
-                    info(`Service URL: ${result.status.url}`);
+                    deployed = {
+                        action: 'created',
+                        result: requireData(data).createApp,
+                        newRevisionExpected: true
+                    };
                 }
                 catch (createError) {
                     error(`Create mutation error: ${createError instanceof Error ? createError.message : String(createError)}`);
@@ -135857,11 +135967,11 @@ async function run() {
                                 input: newInput
                             }
                         });
-                        const result = requireData(data).updateApp;
-                        setOutput('service_url', result.status.url);
-                        setOutput('revision_name', result.status.latestReadyRevisionName);
-                        info(`Successfully updated app: ${serviceName}`);
-                        info(`Service URL: ${result.status.url}`);
+                        deployed = {
+                            action: 'updated',
+                            result: requireData(data).updateApp,
+                            newRevisionExpected: true
+                        };
                     }
                     else {
                         // Some other error occurred during creation
@@ -135882,11 +135992,11 @@ async function run() {
                             input: newInput
                         }
                     });
-                    const result = requireData(data).updateApp;
-                    setOutput('service_url', result.status.url);
-                    setOutput('revision_name', result.status.latestReadyRevisionName);
-                    info(`Successfully updated app: ${serviceName}`);
-                    info(`Service URL: ${result.status.url}`);
+                    deployed = {
+                        action: 'updated',
+                        result: requireData(data).updateApp,
+                        newRevisionExpected: true
+                    };
                 }
                 else {
                     // Some other error occurred
@@ -135895,6 +136005,36 @@ async function run() {
                 }
             }
         }
+        if (!deployed)
+            throw new Error('The app was neither created nor updated');
+        const { action, result } = deployed;
+        info(`The API accepted the ${action} app: ${serviceName}`);
+        let url = result.status?.url ?? '';
+        // The mutation answers with the status from before Knative reconciled the
+        // write, i.e. the revision that was ready until now ('' for a new app).
+        let revisionName = result.status?.latestReadyRevisionName ?? '';
+        if (!waitForReady) {
+            info('wait_for_ready is false: not waiting for the new revision');
+        }
+        else if (!deployed.newRevisionExpected) {
+            warning(`The update left the revision template of ${serviceName} unchanged, so Knative makes no new revision. ` +
+                `Not waiting; the latest ready revision is ${revisionName || '(none)'}. ` +
+                'If an earlier deploy of this same spec failed, it is still failed: the API does not expose that.');
+        }
+        else {
+            const ready = await waitForReadyRevision(client, {
+                serviceName,
+                namespace: cloudTenant,
+                previousReadyRevision: revisionName,
+                timeoutSeconds: readyTimeoutSeconds
+            });
+            revisionName = ready.revisionName;
+            url = ready.url || url;
+        }
+        setOutput('service_url', url);
+        setOutput('revision_name', revisionName);
+        info(`Successfully ${action} app: ${serviceName}`);
+        info(`Service URL: ${url}`);
     }
     catch (error) {
         // Fail the workflow run if an error occurs

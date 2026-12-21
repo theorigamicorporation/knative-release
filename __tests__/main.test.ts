@@ -131,20 +131,37 @@ describe('main.ts', () => {
       }))
 
       // The connection test query has no variables; the service lookup does.
-      // Returning no existing service drives the create path.
+      // Returning no existing service drives the create path. Once created,
+      // the app reports its first revision as ready.
+      let created = false
       apolloClient.mockQuery.mockImplementation(async (options) => {
         const opts = options as { variables?: Record<string, unknown> }
         if (opts?.variables) {
-          return { data: { app: null } }
+          return {
+            data: {
+              app: created
+                ? {
+                    name: 'test-service',
+                    status: {
+                      url: 'https://test-service.example.com',
+                      latestReadyRevisionName: 'test-service-00001'
+                    }
+                  }
+                : null
+            }
+          }
         }
         return { data: { __typename: 'Query' } }
       })
-      apolloClient.mockMutate.mockResolvedValue({
-        data: {
-          createApp: {
-            status: {
-              url: 'https://test-service.example.com',
-              latestReadyRevisionName: 'test-service-00001'
+      apolloClient.mockMutate.mockImplementation(async () => {
+        created = true
+        return {
+          data: {
+            createApp: {
+              status: {
+                url: 'https://test-service.example.com',
+                latestReadyRevisionName: ''
+              }
             }
           }
         }
@@ -315,6 +332,195 @@ describe('main.ts', () => {
 
       expect(core.setFailed).toHaveBeenCalledWith(
         'Environment variable API_KEY: "valueFrom" must be {"secretKeyRef":{"name":"<secret>","key":"<key>"}}'
+      )
+    })
+  })
+
+  describe('Waiting for the new revision', () => {
+    const template = (image: string) => ({
+      spec: { containers: [{ image, ports: [{ containerPort: 8080 }] }] }
+    })
+    const app = (ready: string, lastUpdated = '2026-12-21T10:00:00Z') => ({
+      name: 'test-service',
+      template: template('test-image:old'),
+      status: {
+        url: 'https://test-service.example.com',
+        latestReadyRevisionName: ready,
+        lastUpdatedTimestamp: lastUpdated
+      }
+    })
+
+    let inputs: Record<string, string>
+    // What successive polls of the app return; the last entry repeats.
+    let polls: Record<string, unknown>[]
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+      process.env.RSO_DEV_ACCESS_TOKEN = 'test-token'
+      process.env.RSO_CLOUD_TENANT = 'test-tenant'
+      apolloClient.setContext.mockImplementation(() => ({
+        concat: jest.fn((link: unknown) => link)
+      }))
+      inputs = { service_name: 'test-service', image: 'test-image:new' }
+      core.getInput.mockImplementation((name: string) => inputs[name] || '')
+
+      polls = [app('test-service-00002')]
+      let lookups = 0
+      apolloClient.mockQuery.mockImplementation(async (options) => {
+        const opts = options as { variables?: Record<string, unknown> }
+        if (!opts?.variables) return { data: { __typename: 'Query' } }
+        // The first lookup is the one before the update.
+        if (lookups++ === 0) return { data: { app: app('test-service-00002') } }
+        return { data: { app: polls.length > 1 ? polls.shift() : polls[0] } }
+      })
+      apolloClient.mockMutate.mockResolvedValue({
+        data: {
+          updateApp: {
+            ...app('test-service-00002'),
+            template: template('test-image:new')
+          }
+        }
+      })
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      delete process.env.RSO_DEV_ACCESS_TOKEN
+      delete process.env.RSO_CLOUD_TENANT
+    })
+
+    const pollCount = () =>
+      apolloClient.mockQuery.mock.calls.filter(
+        (c) => (c[0] as { variables?: unknown })?.variables
+      ).length - 1
+
+    it('Succeeds once the new revision is ready', async () => {
+      polls = [
+        app('test-service-00002', '2026-12-21T10:05:00Z'),
+        app('test-service-00002', '2026-12-21T10:05:00Z'),
+        app('test-service-00003', '2026-12-21T10:05:12Z')
+      ]
+      const done = run()
+      await jest.advanceTimersByTimeAsync(10_000)
+      await done
+
+      expect(core.setFailed).not.toHaveBeenCalled()
+      expect(core.setOutput).toHaveBeenCalledWith(
+        'revision_name',
+        'test-service-00003'
+      )
+      expect(core.setOutput).toHaveBeenCalledWith(
+        'service_url',
+        'https://test-service.example.com'
+      )
+      expect(pollCount()).toBe(3)
+      // A line per state change, not per poll.
+      const stateLines = core.info.mock.calls.filter((c) =>
+        String(c[0]).startsWith('test-service: latest ready revision')
+      )
+      expect(stateLines).toHaveLength(2)
+      // Polls bypass Apollo's cache.
+      const poll = apolloClient.mockQuery.mock.calls.at(-1)?.[0] as {
+        fetchPolicy?: string
+      }
+      expect(poll.fetchPolicy).toBe('no-cache')
+    })
+
+    it('Fails when the new revision never becomes ready (ContainerMissing)', async () => {
+      // A revision whose image cannot be pulled never becomes ready: Knative
+      // keeps the old one as the latest ready revision.
+      inputs.ready_timeout_seconds = '30'
+      polls = [app('test-service-00002', '2026-12-21T10:05:00Z')]
+      const done = run()
+      await jest.advanceTimersByTimeAsync(31_000)
+      await done
+
+      expect(core.setFailed).toHaveBeenCalledTimes(1)
+      const message = String(core.setFailed.mock.calls[0][0])
+      expect(message).toContain(
+        'No new revision of test-service became ready within 30s'
+      )
+      expect(message).toContain("latest ready revision 'test-service-00002'")
+      expect(message).toContain('ContainerMissing')
+      expect(core.setOutput).not.toHaveBeenCalled()
+      expect(pollCount()).toBe(7)
+    })
+
+    it('Times out with the default of 300s and reports what it last saw', async () => {
+      polls = [app('test-service-00002')]
+      const done = run()
+      await jest.advanceTimersByTimeAsync(295_000)
+      expect(core.setFailed).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(10_000)
+      await done
+
+      expect(core.setFailed).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "within 300s. Last seen: latest ready revision 'test-service-00002', Ready condition last changed 2026-12-21T10:00:00Z"
+        )
+      )
+    })
+
+    it('Keeps polling through a failed poll', async () => {
+      let n = 0
+      polls = []
+      apolloClient.mockQuery.mockImplementation(async (options) => {
+        const opts = options as { variables?: Record<string, unknown> }
+        if (!opts?.variables) return { data: { __typename: 'Query' } }
+        n++
+        if (n === 1) return { data: { app: app('test-service-00002') } }
+        if (n === 2) throw new Error('socket hang up')
+        return { data: { app: app('test-service-00003') } }
+      })
+      const done = run()
+      await jest.advanceTimersByTimeAsync(5_000)
+      await done
+
+      expect(core.warning).toHaveBeenCalledWith(
+        expect.stringContaining('socket hang up')
+      )
+      expect(core.setFailed).not.toHaveBeenCalled()
+      expect(core.setOutput).toHaveBeenCalledWith(
+        'revision_name',
+        'test-service-00003'
+      )
+    })
+
+    it('Does not wait when wait_for_ready is false', async () => {
+      inputs.wait_for_ready = 'false'
+      await run()
+
+      expect(core.setFailed).not.toHaveBeenCalled()
+      expect(pollCount()).toBe(0)
+      expect(core.setOutput).toHaveBeenCalledWith(
+        'revision_name',
+        'test-service-00002'
+      )
+    })
+
+    it('Does not wait when the update left the template unchanged', async () => {
+      apolloClient.mockMutate.mockResolvedValue({
+        data: { updateApp: app('test-service-00002') }
+      })
+      await run()
+
+      expect(core.setFailed).not.toHaveBeenCalled()
+      expect(pollCount()).toBe(0)
+      expect(core.warning).toHaveBeenCalledWith(
+        expect.stringContaining('no new revision')
+      )
+      expect(core.setOutput).toHaveBeenCalledWith(
+        'revision_name',
+        'test-service-00002'
+      )
+    })
+
+    it('Rejects an invalid ready_timeout_seconds', async () => {
+      inputs.ready_timeout_seconds = '5m'
+      await run()
+
+      expect(core.setFailed).toHaveBeenCalledWith(
+        'ready_timeout_seconds must be a positive whole number'
       )
     })
   })

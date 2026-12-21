@@ -79,13 +79,29 @@ inputs:
       [{"name":"my-vol","mountPath":"/data","readOnly":false}]'
     required: false
 
+  wait_for_ready:
+    description:
+      'Wait for the new revision to become ready, and fail the step if it does
+      not within ready_timeout_seconds. "false" returns as soon as the API
+      accepts the change.'
+    required: false
+    default: 'true'
+
+  ready_timeout_seconds:
+    description:
+      'How long to wait for the new revision to become ready, in seconds'
+    required: false
+    default: '300'
+
 # Define your outputs here.
 outputs:
   service_url:
     description: 'The URL of the deployed app'
 
   revision_name:
-    description: 'The name of the created revision'
+    description:
+      'The name of the new ready revision (with wait_for_ready: false, the
+      revision that was ready before the deploy)'
 
 runs:
   using: node24

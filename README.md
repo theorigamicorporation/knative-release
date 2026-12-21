@@ -59,6 +59,8 @@ dealing with Kubernetes complexity.
 | `image_pull_secret_name`   | Image pull secret name                                   | No       | `regcred` |
 | `volumes`                  | Volumes in JSON format                                   | No       | -         |
 | `volume_mounts`            | Container volume mounts in JSON format                   | No       | -         |
+| `wait_for_ready`           | Wait for the new revision to become ready                | No       | `true`    |
+| `ready_timeout_seconds`    | How long to wait for the new revision, in seconds        | No       | `300`     |
 
 ## Environment Variables
 
@@ -75,10 +77,10 @@ it.
 
 ## Outputs
 
-| Output          | Description                      |
-| --------------- | -------------------------------- |
-| `service_url`   | The URL of the deployed app      |
-| `revision_name` | The name of the created revision |
+| Output          | Description                        |
+| --------------- | ---------------------------------- |
+| `service_url`   | The URL of the deployed app        |
+| `revision_name` | The name of the new ready revision |
 
 ## Example with Annotations and Labels
 
@@ -114,7 +116,29 @@ This action:
 1. Takes your inputs and constructs an app definition
 1. First attempts to update an existing service with the same name
 1. If the service doesn't exist, creates a new one
+1. Waits for Knative to report a new ready revision (unless
+   `wait_for_ready: false`)
 1. Returns the service URL and revision name as outputs
+
+## Waiting for the new revision
+
+A deploy is not done when the API accepts it: Knative still has to pull the
+image and start the new revision. If that fails (an image it cannot pull, a
+container that crashes on start), Knative keeps all traffic on the previous
+revision. So by default the action polls the app every 5 seconds until the
+latest ready revision is a new one, and fails the step if none is ready within
+`ready_timeout_seconds` (300 by default). It logs a line whenever the app's
+status changes. `revision_name` is then the new ready revision.
+
+The RSO API reports the app's latest ready revision, not the revision Knative
+created last or why it failed. So a failed revision shows up as the timeout, and
+the error message cannot give the failure reason: look at the app in the console
+for it. An update that leaves the revision template unchanged (e.g. re-running a
+deploy of the same image) makes no new revision; the action then does not wait
+and logs a warning.
+
+Set `wait_for_ready: false` to get the old behavior: the step ends as soon as
+the API accepts the change.
 
 ## Behind the Scenes
 
