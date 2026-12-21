@@ -164,40 +164,37 @@ describe('main.ts', () => {
       return (call?.[0] as { variables: Record<string, unknown> }).variables
     }
 
-    it('Sends no cluster ID when RSO_CLUSTER_ID is not set', async () => {
+    it('Sends no cluster ID: the API picks it from the service account', async () => {
       await run()
 
       expect(core.setFailed).not.toHaveBeenCalled()
-      expect(getServiceQueryVariables().clusterId).toBeUndefined()
+      expect(getServiceQueryVariables()).not.toHaveProperty('clusterId')
       const mutation = apolloClient.mockMutate.mock.calls[0][0] as {
         variables: Record<string, unknown>
       }
-      expect(mutation.variables.clusterId).toBeUndefined()
-      expect(core.info).not.toHaveBeenCalledWith(
-        expect.stringContaining('Cluster ID')
-      )
+      expect(mutation.variables).not.toHaveProperty('clusterId')
+      expect(core.warning).not.toHaveBeenCalled()
       expect(core.setOutput).toHaveBeenCalledWith(
         'service_url',
         'https://test-service.example.com'
       )
     })
 
-    it('Uses RSO_CLUSTER_ID from the environment when set', async () => {
-      process.env.RSO_CLUSTER_ID = 'my-custom-cluster'
+    it('Ignores RSO_CLUSTER_ID with a warning', async () => {
+      process.env.RSO_CLUSTER_ID = 'toc-cluster-prod-o4'
 
       await run()
 
       expect(core.setFailed).not.toHaveBeenCalled()
-      expect(getServiceQueryVariables()).toMatchObject({
-        clusterId: 'my-custom-cluster'
-      })
-      expect(apolloClient.mockMutate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          variables: expect.objectContaining({
-            clusterId: 'my-custom-cluster'
-          })
-        })
+      expect(core.warning).toHaveBeenCalledWith(
+        expect.stringContaining('RSO_CLUSTER_ID is ignored')
       )
+      expect(getServiceQueryVariables()).not.toHaveProperty('clusterId')
+      for (const call of apolloClient.mockMutate.mock.calls) {
+        expect(
+          (call[0] as { variables: Record<string, unknown> }).variables
+        ).not.toHaveProperty('clusterId')
+      }
     })
 
     it('Wires annotations and labels into the service input', async () => {
