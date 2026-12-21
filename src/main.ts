@@ -234,13 +234,15 @@ export async function run(): Promise<void> {
       process.env.RSO_API_URL || 'https://gateway.cloud.rso.dev/graphql'
     const apiToken = process.env.RSO_DEV_ACCESS_TOKEN
     const cloudTenant = process.env.RSO_CLOUD_TENANT
-    // Optional override; when unset the API picks the tenant's cluster.
-    const clusterId = process.env.RSO_CLUSTER_ID || undefined
-
     core.info(`Using API URL: ${apiUrl}`)
     core.info(`Cloud tenant: ${cloudTenant}`)
-    if (clusterId) {
-      core.info(`Cluster ID: ${clusterId}`)
+    // The API deploys to the cluster of the tenant's region, taken from the
+    // token. A cluster name in the workflow broke every deploy when the
+    // clusters were renamed, so it is no longer sent.
+    if (process.env.RSO_CLUSTER_ID) {
+      core.warning(
+        "RSO_CLUSTER_ID is ignored: the app is deployed to the cluster of the tenant's region. Remove it from the workflow."
+      )
     }
 
     if (!cloudTenant) {
@@ -394,13 +396,12 @@ export async function run(): Promise<void> {
     try {
       core.info(`Fetching existing app: ${serviceName}`)
       core.debug(
-        `Query variables: ${clusterId ? `clusterId=${clusterId}, ` : ''}name=${serviceName}, namespace=${cloudTenant}`
+        `Query variables: name=${serviceName}, namespace=${cloudTenant}`
       )
 
       const { data } = await client.query<{ app: AppResult | null }>({
         query: GET_APP,
         variables: {
-          clusterId,
           name: serviceName,
           namespace: cloudTenant
         }
@@ -429,13 +430,12 @@ export async function run(): Promise<void> {
 
         // Update the service with merged configuration
         core.debug(
-          `Updating service with variables: ${clusterId ? `clusterId=${clusterId}, ` : ''}input=${JSON.stringify(mergedInput, null, 2)}`
+          `Updating service with variables: input=${JSON.stringify(mergedInput, null, 2)}`
         )
 
         const updateResult = await client.mutate<{ updateApp: AppResult }>({
           mutation: UPDATE_APP,
           variables: {
-            clusterId,
             input: mergedInput
           }
         })
@@ -465,13 +465,12 @@ export async function run(): Promise<void> {
 
         try {
           core.debug(
-            `Creating service with variables: ${clusterId ? `clusterId=${clusterId}, ` : ''}input=${JSON.stringify(newInput, null, 2)}`
+            `Creating service with variables: input=${JSON.stringify(newInput, null, 2)}`
           )
 
           const { data } = await client.mutate<{ createApp: AppResult }>({
             mutation: CREATE_APP,
             variables: {
-              clusterId,
               input: newInput
             }
           })
@@ -502,7 +501,6 @@ export async function run(): Promise<void> {
             const { data } = await client.mutate<{ updateApp: AppResult }>({
               mutation: UPDATE_APP,
               variables: {
-                clusterId,
                 input: newInput
               }
             })
@@ -537,7 +535,6 @@ export async function run(): Promise<void> {
           const { data } = await client.mutate<{ updateApp: AppResult }>({
             mutation: UPDATE_APP,
             variables: {
-              clusterId,
               input: newInput
             }
           })

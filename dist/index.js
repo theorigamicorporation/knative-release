@@ -135171,8 +135171,8 @@ var fetch$1 = /*@__PURE__*/getDefaultExportFromCjs(nodePonyfillExports);
 
 // GraphQL mutation for creating an app
 const CREATE_APP = gql `
-  mutation CreateApp($clusterId: ID, $input: AppInput!) {
-    createApp(clusterId: $clusterId, input: $input) {
+  mutation CreateApp($input: AppInput!) {
+    createApp(input: $input) {
       name
       namespace
       template {
@@ -135273,8 +135273,8 @@ const CREATE_APP = gql `
 `;
 // GraphQL mutation for updating an app
 const UPDATE_APP = gql `
-  mutation UpdateApp($clusterId: ID, $input: AppInput!) {
-    updateApp(clusterId: $clusterId, input: $input) {
+  mutation UpdateApp($input: AppInput!) {
+    updateApp(input: $input) {
       name
       namespace
       template {
@@ -135376,8 +135376,8 @@ const UPDATE_APP = gql `
 
 // GraphQL query for getting an app
 const GET_APP = gql `
-  query App($clusterId: ID, $name: String!, $namespace: String) {
-    app(clusterId: $clusterId, name: $name, namespace: $namespace) {
+  query App($name: String!, $namespace: String) {
+    app(name: $name, namespace: $namespace) {
       name
       namespace
       template {
@@ -135643,12 +135643,13 @@ async function run() {
         const apiUrl = process.env.RSO_API_URL || 'https://gateway.cloud.rso.dev/graphql';
         const apiToken = process.env.RSO_DEV_ACCESS_TOKEN;
         const cloudTenant = process.env.RSO_CLOUD_TENANT;
-        // Optional override; when unset the API picks the tenant's cluster.
-        const clusterId = process.env.RSO_CLUSTER_ID || undefined;
         info(`Using API URL: ${apiUrl}`);
         info(`Cloud tenant: ${cloudTenant}`);
-        if (clusterId) {
-            info(`Cluster ID: ${clusterId}`);
+        // The API deploys to the cluster of the tenant's region, taken from the
+        // token. A cluster name in the workflow broke every deploy when the
+        // clusters were renamed, so it is no longer sent.
+        if (process.env.RSO_CLUSTER_ID) {
+            warning("RSO_CLUSTER_ID is ignored: the app is deployed to the cluster of the tenant's region. Remove it from the workflow.");
         }
         if (!cloudTenant) {
             throw new Error('RSO_CLOUD_TENANT environment variable is required');
@@ -135780,11 +135781,10 @@ async function run() {
         // First try to get the existing service
         try {
             info(`Fetching existing app: ${serviceName}`);
-            debug(`Query variables: ${clusterId ? `clusterId=${clusterId}, ` : ''}name=${serviceName}, namespace=${cloudTenant}`);
+            debug(`Query variables: name=${serviceName}, namespace=${cloudTenant}`);
             const { data } = await client.query({
                 query: GET_APP,
                 variables: {
-                    clusterId,
                     name: serviceName,
                     namespace: cloudTenant
                 }
@@ -135803,11 +135803,10 @@ async function run() {
                 const mergedInput = deepMerge(cleanExistingInput, newInput);
                 debug(`Updating app with merged input: ${JSON.stringify(mergedInput, null, 2)}`);
                 // Update the service with merged configuration
-                debug(`Updating service with variables: ${clusterId ? `clusterId=${clusterId}, ` : ''}input=${JSON.stringify(mergedInput, null, 2)}`);
+                debug(`Updating service with variables: input=${JSON.stringify(mergedInput, null, 2)}`);
                 const updateResult = await client.mutate({
                     mutation: UPDATE_APP,
                     variables: {
-                        clusterId,
                         input: mergedInput
                     }
                 });
@@ -135831,11 +135830,10 @@ async function run() {
                 !error$1.message.includes('already exists')) {
                 info(`Service not found, creating new app: ${serviceName}`);
                 try {
-                    debug(`Creating service with variables: ${clusterId ? `clusterId=${clusterId}, ` : ''}input=${JSON.stringify(newInput, null, 2)}`);
+                    debug(`Creating service with variables: input=${JSON.stringify(newInput, null, 2)}`);
                     const { data } = await client.mutate({
                         mutation: CREATE_APP,
                         variables: {
-                            clusterId,
                             input: newInput
                         }
                     });
@@ -135856,7 +135854,6 @@ async function run() {
                         const { data } = await client.mutate({
                             mutation: UPDATE_APP,
                             variables: {
-                                clusterId,
                                 input: newInput
                             }
                         });
@@ -135882,7 +135879,6 @@ async function run() {
                     const { data } = await client.mutate({
                         mutation: UPDATE_APP,
                         variables: {
-                            clusterId,
                             input: newInput
                         }
                     });
