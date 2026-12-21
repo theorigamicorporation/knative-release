@@ -4,11 +4,47 @@ import { setContext } from '@apollo/client/link/context'
 import fetch from 'cross-fetch'
 import { CREATE_APP, UPDATE_APP } from './graphql/mutations.js'
 import { GET_APP } from './graphql/queries.js'
+import { waitForReadyRevision } from './wait.js'
 
 interface AppResult {
   name: string
   template: Record<string, unknown>
   status: { url: string; latestReadyRevisionName: string }
+}
+
+/** What a create or update wrote, and what to wait for afterwards. */
+interface Deployed {
+  action: 'created' | 'updated'
+  result: AppResult
+  /**
+   * False when an update left the revision template as it was: Knative then
+   * makes no new revision and there is nothing to wait for.
+   */
+  newRevisionExpected: boolean
+}
+
+/**
+ * Drop __typename, null and undefined fields so that two templates read from
+ * the API compare equal when they describe the same revision.
+ */
+function normalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(normalize)
+  if (isObject(value)) {
+    return Object.fromEntries(
+      Object.keys(value)
+        .filter(
+          (k) =>
+            k !== '__typename' && value[k] !== null && value[k] !== undefined
+        )
+        .sort()
+        .map((k) => [k, normalize(value[k])])
+    )
+  }
+  return value
+}
+
+function sameTemplate(a: unknown, b: unknown): boolean {
+  return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b))
 }
 
 /**
@@ -162,6 +198,21 @@ export async function run(): Promise<void> {
     const volumeMountsJson = core.getInput('volume_mounts')
     const annotationsJson = core.getInput('annotations')
     const labelsJson = core.getInput('labels')
+    const waitForReadyInput = core
+      .getInput('wait_for_ready')
+      .trim()
+      .toLowerCase()
+    if (!['', 'true', 'false'].includes(waitForReadyInput)) {
+      throw new Error('wait_for_ready must be "true" or "false"')
+    }
+    const waitForReady = waitForReadyInput !== 'false'
+    const readyTimeoutInput = core.getInput('ready_timeout_seconds').trim()
+    const readyTimeoutSeconds = readyTimeoutInput
+      ? Number(readyTimeoutInput)
+      : 300
+    if (!Number.isInteger(readyTimeoutSeconds) || readyTimeoutSeconds <= 0) {
+      throw new Error('ready_timeout_seconds must be a positive whole number')
+    }
 
     // Validate and clean image name
     const cleanImage = image.trim()
@@ -392,6 +443,8 @@ export async function run(): Promise<void> {
       }
     }
 
+    let deployed: Deployed | undefined
+
     // First try to get the existing service
     try {
       core.info(`Fetching existing app: ${serviceName}`)
@@ -441,10 +494,14 @@ export async function run(): Promise<void> {
         })
 
         const result = requireData(updateResult.data).updateApp
-        core.setOutput('service_url', result.status.url)
-        core.setOutput('revision_name', result.status.latestReadyRevisionName)
-        core.info(`Successfully updated app: ${serviceName}`)
-        core.info(`Service URL: ${result.status.url}`)
+        deployed = {
+          action: 'updated',
+          result,
+          newRevisionExpected: !sameTemplate(
+            existingService.template,
+            result.template
+          )
+        }
       } else {
         throw new Error('Service not found')
       }
@@ -475,11 +532,11 @@ export async function run(): Promise<void> {
             }
           })
 
-          const result = requireData(data).createApp
-          core.setOutput('service_url', result.status.url)
-          core.setOutput('revision_name', result.status.latestReadyRevisionName)
-          core.info(`Successfully created app: ${serviceName}`)
-          core.info(`Service URL: ${result.status.url}`)
+          deployed = {
+            action: 'created',
+            result: requireData(data).createApp,
+            newRevisionExpected: true
+          }
         } catch (createError) {
           core.error(
             `Create mutation error: ${createError instanceof Error ? createError.message : String(createError)}`
@@ -505,14 +562,11 @@ export async function run(): Promise<void> {
               }
             })
 
-            const result = requireData(data).updateApp
-            core.setOutput('service_url', result.status.url)
-            core.setOutput(
-              'revision_name',
-              result.status.latestReadyRevisionName
-            )
-            core.info(`Successfully updated app: ${serviceName}`)
-            core.info(`Service URL: ${result.status.url}`)
+            deployed = {
+              action: 'updated',
+              result: requireData(data).updateApp,
+              newRevisionExpected: true
+            }
           } else {
             // Some other error occurred during creation
             core.error(
@@ -539,11 +593,11 @@ export async function run(): Promise<void> {
             }
           })
 
-          const result = requireData(data).updateApp
-          core.setOutput('service_url', result.status.url)
-          core.setOutput('revision_name', result.status.latestReadyRevisionName)
-          core.info(`Successfully updated app: ${serviceName}`)
-          core.info(`Service URL: ${result.status.url}`)
+          deployed = {
+            action: 'updated',
+            result: requireData(data).updateApp,
+            newRevisionExpected: true
+          }
         } else {
           // Some other error occurred
           core.error(
@@ -553,6 +607,39 @@ export async function run(): Promise<void> {
         }
       }
     }
+
+    if (!deployed) throw new Error('The app was neither created nor updated')
+    const { action, result } = deployed
+    core.info(`The API accepted the ${action} app: ${serviceName}`)
+
+    let url = result.status?.url ?? ''
+    // The mutation answers with the status from before Knative reconciled the
+    // write, i.e. the revision that was ready until now ('' for a new app).
+    let revisionName = result.status?.latestReadyRevisionName ?? ''
+
+    if (!waitForReady) {
+      core.info('wait_for_ready is false: not waiting for the new revision')
+    } else if (!deployed.newRevisionExpected) {
+      core.warning(
+        `The update left the revision template of ${serviceName} unchanged, so Knative makes no new revision. ` +
+          `Not waiting; the latest ready revision is ${revisionName || '(none)'}. ` +
+          'If an earlier deploy of this same spec failed, it is still failed: the API does not expose that.'
+      )
+    } else {
+      const ready = await waitForReadyRevision(client, {
+        serviceName,
+        namespace: cloudTenant,
+        previousReadyRevision: revisionName,
+        timeoutSeconds: readyTimeoutSeconds
+      })
+      revisionName = ready.revisionName
+      url = ready.url || url
+    }
+
+    core.setOutput('service_url', url)
+    core.setOutput('revision_name', revisionName)
+    core.info(`Successfully ${action} app: ${serviceName}`)
+    core.info(`Service URL: ${url}`)
   } catch (error) {
     // Fail the workflow run if an error occurs
     if (error instanceof Error) core.setFailed(error.message)
