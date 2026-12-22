@@ -135597,7 +135597,7 @@ async function run() {
         const resourceRequestsMemory = getInput('resource_requests_memory');
         const containerPort = parseInt(getInput('container_port') || '8080', 10);
         const portName = getInput('port_name');
-        const imagePullSecretName = getInput('image_pull_secret_name') || 'regcred';
+        const imagePullSecretName = getInput('image_pull_secret_name').trim();
         const volumesJson = getInput('volumes');
         const volumeMountsJson = getInput('volume_mounts');
         const annotationsJson = getInput('annotations');
@@ -135621,7 +135621,7 @@ async function run() {
         info(`Container port: ${containerPort}`);
         info(`Resource limits - CPU: ${resourceLimitsCpu}, Memory: ${resourceLimitsMemory}`);
         info(`Resource requests - CPU: ${resourceRequestsCpu}, Memory: ${resourceRequestsMemory}`);
-        info(`Image pull secret: ${imagePullSecretName}`);
+        info(`Image pull secret: ${imagePullSecretName || 'none'}`);
         // Validate resource limits format
         if (resourceLimitsCpu &&
             !resourceLimitsCpu.match(/^\d+m$|^\d+\.\d+$|^\d+$/)) {
@@ -135769,11 +135769,11 @@ async function run() {
                             volumeMounts: volumeMounts.length > 0 ? volumeMounts : undefined
                         }
                     ],
-                    imagePullSecrets: [
-                        {
-                            name: imagePullSecretName
-                        }
-                    ],
+                    // Always sent: the API keeps the app's current pull secrets when the
+                    // list is left out, and an empty list removes them.
+                    imagePullSecrets: imagePullSecretName
+                        ? [{ name: imagePullSecretName }]
+                        : [],
                     volumes: volumes.length > 0 ? volumes : undefined
                 }
             }

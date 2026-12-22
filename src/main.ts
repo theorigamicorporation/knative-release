@@ -156,8 +156,7 @@ export async function run(): Promise<void> {
       10
     )
     const portName = core.getInput('port_name')
-    const imagePullSecretName =
-      core.getInput('image_pull_secret_name') || 'regcred'
+    const imagePullSecretName = core.getInput('image_pull_secret_name').trim()
     const volumesJson = core.getInput('volumes')
     const volumeMountsJson = core.getInput('volume_mounts')
     const annotationsJson = core.getInput('annotations')
@@ -193,7 +192,7 @@ export async function run(): Promise<void> {
     core.info(
       `Resource requests - CPU: ${resourceRequestsCpu}, Memory: ${resourceRequestsMemory}`
     )
-    core.info(`Image pull secret: ${imagePullSecretName}`)
+    core.info(`Image pull secret: ${imagePullSecretName || 'none'}`)
 
     // Validate resource limits format
     if (
@@ -382,11 +381,11 @@ export async function run(): Promise<void> {
               volumeMounts: volumeMounts.length > 0 ? volumeMounts : undefined
             }
           ],
-          imagePullSecrets: [
-            {
-              name: imagePullSecretName
-            }
-          ],
+          // Always sent: the API keeps the app's current pull secrets when the
+          // list is left out, and an empty list removes them.
+          imagePullSecrets: imagePullSecretName
+            ? [{ name: imagePullSecretName }]
+            : [],
           volumes: volumes.length > 0 ? volumes : undefined
         }
       }
