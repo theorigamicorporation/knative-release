@@ -22,7 +22,7 @@ dealing with Kubernetes complexity.
 
 ```yaml
 - name: Deploy app
-  uses: theorigamicorporation/knative-release@v1
+  uses: theorigamicorporation/knative-release@v2
   with:
     service_name: my-service
     image: reg.rso.dev/my-project/image:tag
@@ -43,22 +43,29 @@ dealing with Kubernetes complexity.
 
 ## Inputs
 
-| Input                      | Description                                              | Required | Default   |
-| -------------------------- | -------------------------------------------------------- | -------- | --------- |
-| `service_name`             | Name of the app to deploy                                | Yes      | -         |
-| `image`                    | Container image to deploy                                | Yes      | -         |
-| `env_vars`                 | Environment variables in JSON format                     | No       | `[]`      |
-| `annotations`              | Revision template annotations in JSON format             | No       | `[]`      |
-| `labels`                   | Service labels in JSON format                            | No       | `[]`      |
-| `resource_limits_cpu`      | CPU resource limit (e.g., "500m")                        | No       | -         |
-| `resource_limits_memory`   | Memory resource limit (e.g., "512Mi")                    | No       | -         |
-| `resource_requests_cpu`    | CPU resource request (e.g., "100m")                      | No       | -         |
-| `resource_requests_memory` | Memory resource request (e.g., "128Mi")                  | No       | -         |
-| `container_port`           | Container port to expose                                 | No       | `8080`    |
-| `port_name`                | Name of the port (must be "h2c" or "http1" if specified) | No       | -         |
-| `image_pull_secret_name`   | Image pull secret name                                   | No       | `regcred` |
-| `volumes`                  | Volumes in JSON format                                   | No       | -         |
-| `volume_mounts`            | Container volume mounts in JSON format                   | No       | -         |
+| Input                      | Description                                              | Required | Default |
+| -------------------------- | -------------------------------------------------------- | -------- | ------- |
+| `service_name`             | Name of the app to deploy                                | Yes      | -       |
+| `image`                    | Container image to deploy                                | Yes      | -       |
+| `env_vars`                 | Environment variables in JSON format                     | No       | `[]`    |
+| `annotations`              | Revision template annotations in JSON format             | No       | `[]`    |
+| `labels`                   | Service labels in JSON format                            | No       | `[]`    |
+| `resource_limits_cpu`      | CPU resource limit (e.g., "500m")                        | No       | -       |
+| `resource_limits_memory`   | Memory resource limit (e.g., "512Mi")                    | No       | -       |
+| `resource_requests_cpu`    | CPU resource request (e.g., "100m")                      | No       | -       |
+| `resource_requests_memory` | Memory resource request (e.g., "128Mi")                  | No       | -       |
+| `container_port`           | Container port to expose                                 | No       | `8080`  |
+| `port_name`                | Name of the port (must be "h2c" or "http1" if specified) | No       | -       |
+| `image_pull_secret_name`   | Image pull secret name; empty removes any already set    | No       | -       |
+| `volumes`                  | Volumes in JSON format                                   | No       | -       |
+| `volume_mounts`            | Container volume mounts in JSON format                   | No       | -       |
+
+### Upgrading from v1
+
+In v1, `image_pull_secret_name` defaulted to `regcred`. In v2 it has no default:
+without it, the app is deployed with no image pull secret, and any it already
+had are removed. If your images still need the secret, set
+`image_pull_secret_name: regcred`.
 
 ## Environment Variables
 
@@ -84,7 +91,7 @@ it.
 
 ```yaml
 - name: Deploy with Annotations and Labels
-  uses: theorigamicorporation/knative-release@v1
+  uses: theorigamicorporation/knative-release@v2
   with:
     service_name: my-service
     image: reg.rso.dev/my-project/image:tag

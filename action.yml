@@ -63,9 +63,10 @@ inputs:
     required: false
 
   image_pull_secret_name:
-    description: 'Image pull secret name'
+    description:
+      'Image pull secret name. Leave empty to deploy without one; any pull
+      secret already set on the app is then removed'
     required: false
-    default: 'regcred'
 
   volumes:
     description:

@@ -197,6 +197,75 @@ describe('main.ts', () => {
       }
     })
 
+    const getSentPullSecrets = (): unknown => {
+      const call = apolloClient.mockMutate.mock.calls[0][0] as {
+        variables: {
+          input: { template: { spec: { imagePullSecrets?: unknown } } }
+        }
+      }
+      return call.variables.input.template.spec.imagePullSecrets
+    }
+
+    const mockInputs = (extra: Record<string, string> = {}) => {
+      const inputs: Record<string, string> = {
+        service_name: 'test-service',
+        image: 'test-image:latest',
+        ...extra
+      }
+      core.getInput.mockImplementation((name: string) => inputs[name] || '')
+    }
+
+    it('Creates the app without a pull secret when none is given', async () => {
+      mockInputs()
+
+      await run()
+
+      expect(core.setFailed).not.toHaveBeenCalled()
+      expect(getSentPullSecrets()).toEqual([])
+    })
+
+    it('Sends the pull secret when one is given', async () => {
+      mockInputs({ image_pull_secret_name: 'my-secret' })
+
+      await run()
+
+      expect(core.setFailed).not.toHaveBeenCalled()
+      expect(getSentPullSecrets()).toEqual([{ name: 'my-secret' }])
+    })
+
+    it('Removes the pull secrets of an existing app when none is given', async () => {
+      mockInputs()
+      apolloClient.mockQuery.mockImplementation(async (options) => {
+        const opts = options as { variables?: Record<string, unknown> }
+        if (!opts?.variables) return { data: { __typename: 'Query' } }
+        return {
+          data: {
+            app: {
+              name: 'test-service',
+              template: {
+                spec: { containers: [], imagePullSecrets: [{ name: 'old' }] }
+              }
+            }
+          }
+        }
+      })
+      apolloClient.mockMutate.mockResolvedValue({
+        data: {
+          updateApp: {
+            status: {
+              url: 'https://test-service.example.com',
+              latestReadyRevisionName: 'test-service-00002'
+            }
+          }
+        }
+      })
+
+      await run()
+
+      expect(core.setFailed).not.toHaveBeenCalled()
+      expect(getSentPullSecrets()).toEqual([])
+    })
+
     it('Wires annotations and labels into the service input', async () => {
       core.getInput.mockImplementation((name: string) => {
         const inputs: Record<string, string> = {
